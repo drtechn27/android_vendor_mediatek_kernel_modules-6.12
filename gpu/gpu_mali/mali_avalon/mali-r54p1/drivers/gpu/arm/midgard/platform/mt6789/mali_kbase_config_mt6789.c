@@ -9,6 +9,9 @@
 #include <linux/device.h>
 #include <linux/delay.h>
 #include <linux/spinlock.h>
+#include <linux/moduleparam.h>
+#include <linux/pm_qos.h>
+#include <linux/workqueue.h>
 #include <mali_kbase.h>
 #include <mali_kbase_defs.h>
 #include <mali_kbase_config.h>
@@ -25,6 +28,67 @@
 
 DEFINE_MUTEX(g_mfg_lock);
 static int g_cur_opp_idx;
+
+/*
+ * CPU wakeup latency limit while the GPU is powered. With every CPU idle while
+ * it waits for a frame, the SoC drops into system_bus (4.1 ms exit) between GPU
+ * jobs and GPU throughput falls by about 35% on 6.12. gpu_on_latency_us keeps
+ * the CPUs out of mcusysoff and deeper (>= 1050 us) whenever the GPU is on.
+ * When the GPU runs at or above gpu_busy_freq_khz, gpu_busy_latency_us also
+ * keeps them out of cpu-off/cluster-off (150/350 us). 0 disables a limit.
+ */
+static int gpu_on_latency_us = 1000;
+module_param(gpu_on_latency_us, int, 0644);
+MODULE_PARM_DESC(gpu_on_latency_us, "CPU wakeup latency limit while the GPU is powered, us (0 = off)");
+static int gpu_busy_latency_us = 100;
+module_param(gpu_busy_latency_us, int, 0644);
+MODULE_PARM_DESC(gpu_busy_latency_us, "CPU wakeup latency limit while the GPU runs at >= gpu_busy_freq_khz, us (0 = off)");
+static int gpu_busy_freq_khz = 700000;
+module_param(gpu_busy_freq_khz, int, 0644);
+MODULE_PARM_DESC(gpu_busy_freq_khz, "GPU frequency from which gpu_busy_latency_us applies, kHz");
+static struct pm_qos_request gpu_on_qos;
+static int gpu_qos_cur = PM_QOS_DEFAULT_VALUE;
+static bool gpu_powered;
+static int gpu_off_release_ms = 100;
+module_param(gpu_off_release_ms, int, 0644);
+MODULE_PARM_DESC(gpu_off_release_ms, "keep the latency limit this long after GPU power-off, ms");
+
+static void gpu_on_qos_release(struct work_struct *w)
+{
+	mutex_lock(&g_mfg_lock);
+	if (gpu_powered) {
+		mutex_unlock(&g_mfg_lock);
+		return;
+	}
+	if (cpu_latency_qos_request_active(&gpu_on_qos))
+		cpu_latency_qos_update_request(&gpu_on_qos, PM_QOS_DEFAULT_VALUE);
+	WRITE_ONCE(gpu_qos_cur, PM_QOS_DEFAULT_VALUE);
+	mutex_unlock(&g_mfg_lock);
+}
+static DECLARE_DELAYED_WORK(gpu_on_qos_work, gpu_on_qos_release);
+
+/* called with g_mfg_lock held */
+static void gpu_on_qos_set(bool on)
+{
+	int lat = gpu_on_latency_us;
+
+	gpu_powered = on;
+	if (!cpu_latency_qos_request_active(&gpu_on_qos))
+		return;
+	if (on) {
+		cancel_delayed_work(&gpu_on_qos_work);
+		if (gpu_busy_latency_us > 0 &&
+		    gpufreq_get_cur_freq(TARGET_DEFAULT) >= (unsigned int)gpu_busy_freq_khz)
+			lat = gpu_busy_latency_us;
+		if (lat > 0 && lat != gpu_qos_cur) {
+			cpu_latency_qos_update_request(&gpu_on_qos, lat);
+			WRITE_ONCE(gpu_qos_cur, lat);
+		}
+	} else {
+		mod_delayed_work(system_wq, &gpu_on_qos_work,
+				 msecs_to_jiffies(max(gpu_off_release_ms, 0)));
+	}
+}
 
 enum gpu_dvfs_status_step {
 	GPU_DVFS_STATUS_STEP_1 = 0x1,
@@ -174,6 +238,7 @@ static int pm_callback_power_on(struct kbase_device *kbdev)
 	int ret = 0;
 
 	mutex_lock(&g_mfg_lock);
+	gpu_on_qos_set(true);
 	ret = pm_callback_power_on_nolock(kbdev);
 #if IS_ENABLED(CONFIG_MTK_GPU_SWPM_SUPPORT)
 	MTKGPUPower_model_resume();
@@ -190,6 +255,7 @@ static void pm_callback_power_off(struct kbase_device *kbdev)
 	MTKGPUPower_model_suspend();
 #endif
 	pm_callback_power_off_nolock(kbdev);
+	gpu_on_qos_set(false);
 	mutex_unlock(&g_mfg_lock);
 }
 
@@ -252,9 +318,15 @@ int mtk_platform_pm_init(struct kbase_device *kbdev)
 		return -EINVAL;
 
 	gpu_dvfs_status_reset_footprint();
+	cpu_latency_qos_add_request(&gpu_on_qos, PM_QOS_DEFAULT_VALUE);
 	dev_info(kbdev->dev, "GPU PM Callback - Initialize Done");
 
 	return 0;
 }
 
-void mtk_platform_pm_term(struct kbase_device *kbdev) { }
+void mtk_platform_pm_term(struct kbase_device *kbdev)
+{
+	cancel_delayed_work_sync(&gpu_on_qos_work);
+	if (cpu_latency_qos_request_active(&gpu_on_qos))
+		cpu_latency_qos_remove_request(&gpu_on_qos);
+}
