@@ -20,6 +20,8 @@
 #include <linux/semaphore.h>
 #include <linux/timer.h>
 #include <linux/delay.h>
+#include <linux/arm-smccc.h>
+#include <linux/soc/mediatek/mtk_sip_svc.h>
 
 #include "fm_typedef.h"
 #include "fm_dbg.h"
