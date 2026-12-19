@@ -22,6 +22,18 @@
 #include <linux/delay.h>
 #include <linux/arm-smccc.h>
 #include <linux/soc/mediatek/mtk_sip_svc.h>
+#ifndef MTK_SIP_KERNEL_FM_CONTROL
+/* Matches dm-6.12/include/linux/soc/mediatek/mtk_sip_svc.h */
+#ifdef CONFIG_ARM64
+#define MTK_SIP_KERNEL_FM_CONTROL \
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_64, \
+			   ARM_SMCCC_OWNER_SIP, 0x538)
+#else
+#define MTK_SIP_KERNEL_FM_CONTROL \
+	ARM_SMCCC_CALL_VAL(ARM_SMCCC_FAST_CALL, ARM_SMCCC_SMC_32, \
+			   ARM_SMCCC_OWNER_SIP, 0x538)
+#endif
+#endif
 
 #include "fm_typedef.h"
 #include "fm_dbg.h"

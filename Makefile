@@ -42,7 +42,7 @@ wlan_adaptor: wmt
 wlan_gen4m: wlan_adaptor
 	$(MAKE) -C $(KERNEL_SRC) O=$(KERNEL_OUT) M=$(VM_ROOT)/connectivity/wlan/core/gen4m \
 		TOP=$(TOP) DEVICE_MODULES_PATH=$(DEVICE_MODULES_PATH) \
-		CONNAC_VER=1_0 MODULE_NAME=wlan_drv_gen4m_6789 \
+		SEGMENT=SP CONNAC_VER=1_0 MODULE_NAME=wlan_drv_gen4m_6789 \
 		KBUILD_EXTRA_SYMBOLS="$(DM_SYMVERS) $(WMT_SYMVERS) $(VM_ROOT)/connectivity/wlan/adaptor/build/connac1x/Module.symvers" \
 		$(KBUILD_ARGS) modules
 
