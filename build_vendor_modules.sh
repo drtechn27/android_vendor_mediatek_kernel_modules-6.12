@@ -23,7 +23,9 @@ if [[ ! -f "$DM_SYMVERS" ]]; then
     exit 1
 fi
 
-make -C "$SCRIPT_DIR" \
+OUTER_MAKE_FLAGS=""
+if [[ "${KEEP_GOING:-0}" == "1" ]]; then OUTER_MAKE_FLAGS="-k"; fi
+make $OUTER_MAKE_FLAGS -C "$SCRIPT_DIR" \
     VM_ROOT="$SCRIPT_DIR" \
     TOP="$SYMLINK_TOP" \
     KERNEL_SRC="$KERNEL_SRC" \
